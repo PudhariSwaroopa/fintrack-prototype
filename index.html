@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FinTrack prototype</title>
+<meta name="claude:search" content="A prototype of a finance team’s vendor payment tracker. Switch between staff, finance manager and approver to add requests, see due-date reminders, approve or reject, and mark payments paid. Ledger-style layout with sample data.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=Fraunces:wght@600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef3ef;--card:#fff;--ink:#15293b;--mute:#566a78;--line:#c9d6cf;--acc:#14614f;--on:#fff;--warn:#8a5300;--bad:#a52a2a;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a20;--card:#18252d;--ink:#e6eeea;--mute:#9db0ba;--line:#30434b;--acc:#6fcbb0;--on:#08201a;--warn:#f0b95c;--bad:#ff9a92;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a20;--card:#18252d;--ink:#e6eeea;--mute:#9db0ba;--line:#30434b;--acc:#6fcbb0;--on:#08201a;--warn:#f0b95c;--bad:#ff9a92;color-scheme:dark}
+*{box-sizing:border-box}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 'IBM Plex Sans',system-ui,sans-serif}
+main{max-width:860px;margin:auto;padding:20px 14px 40px}
+h1,h2{font-family:Fraunces,Georgia,serif;margin:0}
+h2{font-size:1.15rem;margin:26px 0 8px}
+p{margin:4px 0}small,.m{color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 11px}
+button{cursor:pointer}
+button.p,button[aria-pressed=true]{background:var(--acc);color:var(--on);border-color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));border-block:2px solid var(--ink)}
+.stats div{padding:8px}.stats b{display:block;font-size:1.5rem}
+.row{background:var(--card);border-bottom:1px solid var(--line);border-left:5px solid var(--line);padding:11px 12px}
+.row.soon{border-left-color:var(--warn)}.row.late{border-left-color:var(--bad)}
+.top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.amt{font-weight:600;font-variant-numeric:tabular-nums}
+.soon .due{color:var(--warn);font-weight:600}.late .due{color:var(--bad);font-weight:600}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+label{display:grid;gap:2px;font-size:.85rem}
+input{width:100%}
+ul{padding-left:18px;margin:4px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>FinTrack</h1>
+<p class="m">Prototype with sample vendors. There is no real login, bank link or message sending.</p>
+<div class="bar" id="roles"></div>
+<div class="bar"><label>Demo date <input type="date" id="today"></label><button id="reset">Reset sample data</button></div>
+<div class="stats" id="stats"></div>
+<h2>Notifications</h2><div id="notes"></div>
+<div id="addBox"><h2>Add payment request</h2>
+<form id="add">
+<label>Vendor name<input name="vendor" required></label>
+<label>Reason<input name="reason" required></label>
+<label>Amount (₹)<input name="amount" type="number" min="1" step="0.01" required></label>
+<label>Due date<input name="due" type="date" required></label>
+<label>Notes (optional)<input name="note"></label>
+<button class="p">Add request</button>
+</form></div>
+<h2 id="listTitle"></h2>
+<div class="bar"><select id="filter" aria-label="Filter by status"></select></div>
+<div id="list"></div>
+<h2>Activity history</h2><ul id="log"></ul>
+</main>
+<script>
+const ROLES=['Staff','Finance Manager','Higher Authority'],KEY='fintrack-v1';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const plus=n=>{const d=new Date();d.setDate(d.getDate()+n);return iso(d)};
+const nice=s=>new Date(s+'T00:00').toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});
+const money=n=>'₹'+Number(n).toLocaleString('en-IN');
+let role='Staff',today=plus(0),data,rejecting=null;
+
+function seed(){
+ const r=(id,vendor,reason,amount,days,status)=>({id,vendor,reason,amount,due:plus(days),asked:plus(-3),by:'Staff',status,note:'',comment:'',sent:status!=='Upcoming'});
+ return {list:[r(1,'ABC Suppliers','Kitchen provisions',45000,2,'Upcoming'),r(2,'CleanPro Services','Laundry contract',18500,-1,'Upcoming'),r(3,'City Linen Co.','Bed linen order',72000,5,'Pending Approval'),r(4,'FreshFarm','Vegetable supply',9800,8,'Approved')],
+ log:[{t:plus(-3),who:'Staff',id:3,text:'created a request for City Linen Co.'}]};
+}
+function load(){try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&s.list)return s}catch(e){}return seed()}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}}
+const days=p=>Math.round((new Date(p.due)-new Date(today))/864e5);
+const open=p=>p.status!=='Paid'&&p.status!=='Rejected';
+const late=p=>open(p)&&days(p)<0;
+const soon=p=>open(p)&&days(p)>=0&&days(p)<=2;
+const visible=()=>role==='Higher Authority'?data.list.filter(p=>p.sent):data.list;
+function record(p,text){data.log.unshift({t:today,who:role,id:p.id,text:text+' for '+p.vendor})}
+
+function notes(){
+ const out=[];
+ data.list.forEach(p=>{
+  const what=esc(p.vendor)+', '+money(p.amount);
+  if(role==='Higher Authority'){if(p.status==='Pending Approval')out.push('Waiting for your decision: '+what);return}
+  if(late(p))out.push('Overdue by '+-days(p)+' day(s): '+what);
+  else if(soon(p))out.push((days(p)?'Due in '+days(p)+' day(s): ':'Due today: ')+what);
+  if(p.status==='Approved')out.push('Approved: '+what);
+  if(p.status==='Rejected')out.push('Rejected: '+what+'. Reason: '+esc(p.comment));
+ });
+ return out.length?'<ul>'+out.map(x=>'<li>'+x+'</li>').join('')+'</ul>':'<p class="m">Nothing needs attention.</p>';
+}
+function actions(p){
+ const b=(a,t,c='')=>`<button class="${c}" data-a="${a}" data-id="${p.id}">${t}</button>`;
+ if(role==='Finance Manager'){
+  if(p.status==='Upcoming')return b('send','Send for approval','p');
+  if(p.status==='Approved')return b('ready','Mark ready for payment','p');
+  if(p.status==='Ready for Payment')return b('paid','Mark as paid','p');
+ }
+ if(role==='Higher Authority'&&p.status==='Pending Approval'){
+  if(rejecting===p.id)return `<input id="why" placeholder="Reason for rejection" aria-label="Reason for rejection">${b('confirm','Confirm rejection')}${b('cancel','Cancel')}`;
+  return b('approve','Approve','p')+b('reject','Reject');
+ }
+ return '';
+}
+function render(){
+ $('roles').innerHTML='<span>View as</span>'+ROLES.map(r=>`<button data-role="${r}" aria-pressed="${r===role}">${r}</button>`).join('');
+ const v=visible(),n=f=>v.filter(f).length,is=s=>p=>p.status===s;
+ $('stats').innerHTML=[['Total requests',v.length],['Due within 2 days',n(soon)],['Pending approval',n(is('Pending Approval'))],['Approved',n(is('Approved'))],['Overdue',n(late)],['Paid',n(is('Paid'))]].map(([t,c])=>`<div><b>${c}</b>${t}</div>`).join('');
+ $('notes').innerHTML=notes();
+ $('addBox').hidden=role==='Higher Authority';
+ $('listTitle').textContent=role==='Higher Authority'?'Requests sent to you':'Shared payment list';
+ const f=$('filter').value;
+ const rows=v.filter(p=>!f||p.status===f).sort((a,b)=>a.due.localeCompare(b.due));
+ $('list').innerHTML=rows.map(p=>`<div class="row ${late(p)?'late':soon(p)?'soon':''}">
+ <div class="top"><b>${esc(p.vendor)}</b><span class="amt">${money(p.amount)}</span></div>
+ <p>${esc(p.reason)}${p.note?'. '+esc(p.note):''}</p>
+ <p><span class="due">Due ${nice(p.due)}${late(p)?' (overdue)':''}</span>, status: <b>${p.status}</b></p>
+ <small>Added by ${p.by} on ${nice(p.asked)}${p.comment?'. Approver’s comment: '+esc(p.comment):''}</small>
+ <div class="bar">${actions(p)}</div></div>`).join('')||'<p class="m">No requests to show.</p>';
+ $('log').innerHTML=data.log.filter(l=>v.some(p=>p.id===l.id)).map(l=>`<li>${nice(l.t)}: ${l.who} ${esc(l.text)}</li>`).join('')||'<li class="m">No activity yet.</li>';
+}
+document.addEventListener('click',e=>{
+ const t=e.target.closest('button');if(!t)return;
+ if(t.dataset.role){role=t.dataset.role;rejecting=null;return render()}
+ if(t.id==='reset'){data=seed();save();return render()}
+ const a=t.dataset.a;if(!a)return;
+ const p=data.list.find(x=>x.id===+t.dataset.id);
+ if(a==='reject'){rejecting=p.id;return render()}
+ if(a==='cancel'){rejecting=null;return render()}
+ if(a==='send'){p.status='Pending Approval';p.sent=true;record(p,'requested approval')}
+ if(a==='approve'){p.status='Approved';record(p,'approved the request')}
+ if(a==='confirm'){const why=$('why').value.trim();if(!why){$('why').placeholder='Type a reason first';return $('why').focus()}p.status='Rejected';p.comment=why;rejecting=null;record(p,'rejected the request')}
+ if(a==='ready'){p.status='Ready for Payment';record(p,'marked ready for payment')}
+ if(a==='paid'){p.status='Paid';record(p,'marked paid')}
+ save();render();
+});
+$('add').addEventListener('submit',e=>{
+ e.preventDefault();
+ const x=Object.fromEntries(new FormData(e.target));
+ const p={...x,id:Date.now(),amount:+x.amount,asked:today,by:role,status:'Upcoming',comment:'',sent:false};
+ data.list.push(p);record(p,'created a request');save();e.target.reset();render();
+});
+$('filter').innerHTML='<option value="">All statuses</option>'+['Upcoming','Pending Approval','Approved','Rejected','Ready for Payment','Paid'].map(s=>`<option>${s}</option>`).join('');
+$('filter').onchange=render;
+$('today').value=today;
+$('today').onchange=e=>{today=e.target.value||plus(0);render()};
+data=load();render();
+</script>
+</body>
+</html>
